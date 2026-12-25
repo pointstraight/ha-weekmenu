@@ -1313,5 +1313,189 @@ class MatchingTests(unittest.TestCase):
             srv.shutdown()
 
 
+class MockOnlineSite(BaseHTTPRequestHandler):
+    """Stand-in for the online site behind Cloudflare Access: it only knows one service token."""
+    seen, parts, current, pending = [], {}, None, None
+    broken = False               # answer like a site that is not the Weekmenu Worker
+
+    def log_message(self, *a):
+        pass
+
+    def _reply(self, code, obj=None, headers=()):
+        body = b"<html>login</html>" if obj is None else json.dumps(obj).encode()
+        self.send_response(code)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Type", "text/html" if obj is None else "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle(self):
+        cls = MockOnlineSite
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        cls.seen.append((self.command, self.path))
+        if (self.headers.get("CF-Access-Client-Id"), self.headers.get("CF-Access-Client-Secret")) != ("pi.access", "geheim"):
+            return self._reply(302, None, [("Location", "https://team.cloudflareaccess.com/cdn-cgi/access/login")])
+        if cls.broken:
+            return self._reply(200, None)
+        if self.path == "/api/push/status":
+            return self._reply(200, {"version": cls.current and cls.current["version"], "count": cls.current["count"] if cls.current else 0})
+        if self.path == "/api/push/begin":
+            cls.pending, cls.parts = json.loads(body), {}
+            return self._reply(200, {"ok": True})
+        if self.path.startswith("/api/push/part/"):
+            _, version, n = self.path.rsplit("/", 2)
+            if not cls.pending or version != cls.pending["version"]:
+                return self._reply(409, {"error": "dit deel hoort niet bij de catalogus die wordt opgeladen"})
+            cls.parts[int(n)] = json.loads(body)
+            return self._reply(200, {"ok": True})
+        if self.path == "/api/push/commit":
+            if len(cls.parts) != cls.pending["parts"]:
+                return self._reply(409, {"error": "nog niet alle delen ontvangen"})
+            cls.current, cls.pending = cls.pending, None
+            return self._reply(200, {"ok": True})
+        self._reply(404, {"error": "onbekend"})
+
+    do_GET = do_POST = do_PUT = _handle
+
+
+class OnlineTests(unittest.TestCase):
+    """Publishing the catalogue to the online site for other households."""
+
+    def setUp(self):
+        import ai
+        import online
+        self.ai, self.online = ai, online
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), MockOnlineSite)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        MockOnlineSite.seen, MockOnlineSite.parts, MockOnlineSite.current, MockOnlineSite.pending = [], {}, None, None
+        MockOnlineSite.broken = False
+        folder = tempfile.mkdtemp()
+        self._old_options, ai.OPTIONS_FILE = ai.OPTIONS_FILE, os.path.join(folder, "options.json")
+        self.configure()
+        self.db = DB(os.path.join(folder, "o.db"))
+        rows = [("stoemp", "Stoemp met worst", 1, 0, "ok", "meat", 30, ["1 kg aardappelen", "4 worsten", "2 uien", "Zout", "enkele takjes peterselie"]),
+                ("vis", "Vispannetje", 1, 0, "ok", "fish", 40, ["600 g kabeljauw", "2 dl room (volle)", "1/2 l visbouillon"]),
+                ("rijstpap", "Rijstpap", 0, 0, "ok", "other", 60, ["1 l melk"]),
+                ("weg", "Geblokkeerd gerecht", 1, 1, "ok", "meat", 30, ["1 ui"]),
+                ("kapot", "Niet geladen", 1, 0, "error", None, None, [])]
+        for slug, name, main, blocked, status, tag, minutes, ings in rows:
+            self.db.x("""INSERT INTO recipes(url, slug, name, category, minutes, yield, ingredients, keywords, image, tag, status, is_main, blocked)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      (online.RECIPE_BASE + slug, slug, name, "Hoofdgerecht", minutes, "4 personen", json.dumps(ings), json.dumps(["Winterkost"]),
+                       f"https://images.example/{slug}.jpg", tag, status, main, blocked))
+
+    def tearDown(self):
+        self.ai.OPTIONS_FILE = self._old_options
+        self.srv.shutdown()
+
+    def configure(self, **changes):
+        options = {"online_url": self.url + "/", "online_client_id": "pi.access", "online_client_secret": "geheim"}
+        options.update(changes)
+        with open(self.ai.OPTIONS_FILE, "w", encoding="utf-8") as f:
+            json.dump(options, f)
+
+    def test_export_holds_main_dishes_with_parsed_lines(self):
+        manifest, parts = self.online.export(self.db)
+        recipes = [r for part in parts for r in json.loads(part)]
+        self.assertEqual([r["s"] for r in recipes], ["stoemp", "vis"])
+        self.assertEqual((manifest["count"], manifest["parts"], manifest["format"]), (2, 1, 1))
+        stoemp = recipes[0]
+        self.assertEqual((stoemp["n"], stoemp["m"], manifest["tags"][stoemp["t"]], stoemp["y"], stoemp["k"]), ("Stoemp met worst", 30, "meat", 4, "winterkost"))
+        self.assertEqual(stoemp["l"][0], ["aardappelen", 1000, "g", "aardappel", manifest["categories"].index("Groenten & fruit")])
+        self.assertEqual(stoemp["l"][3][:3], ["Zout", None, None])
+        self.assertEqual(stoemp["l"][4][:3], ["peterselie", None, "takje"])
+        self.assertEqual(recipes[1]["l"][1][:3] + recipes[1]["l"][1][5:], ["room", 200, "ml", "volle"])
+        self.assertEqual(manifest["defaults"]["persons"], 4)
+        self.assertIn("rog", manifest["words"]["rare"])
+        self.assertNotIn("ai_selection", manifest["defaults"])                 # nothing about this Pi's own setup
+        # the version follows the content: same catalogue, same version
+        self.assertEqual(self.online.export(self.db)[0]["version"], manifest["version"])
+        self.db.x("UPDATE recipes SET tag='poultry' WHERE slug='stoemp'")
+        changed = self.online.export(self.db)[0]["version"]
+        self.assertNotEqual(changed, manifest["version"])
+        self.db.save_settings({"rare_words": ["rog", "zeewier"]})
+        self.assertNotEqual(self.online.export(self.db)[0]["version"], changed)
+
+    def test_large_catalogue_is_split_in_parts(self):
+        old, self.online.PART_BYTES = self.online.PART_BYTES, 300
+        try:
+            manifest, parts = self.online.export(self.db)
+        finally:
+            self.online.PART_BYTES = old
+        self.assertEqual(manifest["parts"], 2)
+        self.assertEqual([len(json.loads(p)) for p in parts], [1, 1])
+
+    def test_publish_only_when_something_changed(self):
+        prog = {}
+        self.assertEqual(self.online.publish(self.db, prog), "pushed")
+        self.assertEqual([p for _, p in MockOnlineSite.seen][:2], ["/api/push/status", "/api/push/begin"])
+        self.assertEqual(MockOnlineSite.seen[-1], ("POST", "/api/push/commit"))
+        self.assertEqual([r["s"] for r in MockOnlineSite.parts[0]], ["stoemp", "vis"])
+        self.assertEqual(prog["done"], 1)
+        st = self.online.status(self.db)
+        self.assertEqual((st["configured"], st["count"], st["error"], st["url"]), (True, 2, None, self.url))
+        self.assertTrue(st["pushed_at"])
+        calls = len(MockOnlineSite.seen)
+        self.assertEqual(self.online.publish(self.db), "unchanged")
+        self.assertEqual(len(MockOnlineSite.seen), calls + 1)                   # only the comparison
+        self.assertEqual(self.online.publish(self.db, force=True), "pushed")
+        self.db.x("UPDATE recipes SET is_main=1 WHERE slug='rijstpap'")
+        self.assertEqual(self.online.publish(self.db), "pushed")
+        self.assertEqual(MockOnlineSite.current["count"], 3)
+
+    def test_problems_are_explained_and_remembered(self):
+        self.configure(online_client_secret="fout")
+        with self.assertRaisesRegex(self.online.PublishError, "Cloudflare Access liet de app niet binnen"):
+            self.online.publish(self.db)
+        self.assertIn("service token", self.online.status(self.db)["error"])
+        self.configure()
+        MockOnlineSite.broken = True
+        with self.assertRaisesRegex(self.online.PublishError, "klopt het adres"):
+            self.online.publish(self.db)
+        MockOnlineSite.broken = False
+        self.configure(online_url="http://127.0.0.1:9")
+        with self.assertRaisesRegex(self.online.PublishError, "niet bereikbaar"):
+            self.online.publish(self.db)
+        self.configure(online_client_id="")
+        self.assertFalse(self.online.configured())
+        with self.assertRaisesRegex(self.online.PublishError, "niet ingesteld"):
+            self.online.publish(self.db)
+        self.configure()
+        self.db.x("DELETE FROM recipes")
+        with self.assertRaisesRegex(self.online.PublishError, "leeg"):
+            self.online.publish(self.db)
+
+    def test_app_publishes_after_fetching_recipes_and_on_request(self):
+        from main import App
+        app = App(self.db)
+        app.crawler.refresh_index = lambda: {"found": 5, "new": 0, "source": "test"}
+        app.crawler.crawl = lambda prog, stop: {"ok": 0, "failed": 0, "total": 0}
+        app._update({})
+        self.assertEqual(MockOnlineSite.current["count"], 2)                    # followed the catalogue by itself
+        self.assertEqual(app.state()["online"]["count"], 2)
+        # a site that is down never breaks the Pi's own update
+        self.configure(online_url="http://127.0.0.1:9")
+        app._update({})
+        self.assertIn("niet bereikbaar", app.state()["online"]["error"])
+        self.assertTrue(any("online publiceren mislukt" in row["msg"] for row in app.state()["log"]))
+        self.configure()
+        self.assertTrue(app.start_job("publish", force=True))
+        for _ in range(100):
+            if not app.job["running"]:
+                break
+            time.sleep(0.05)
+        self.assertIsNone(app.job["error"])
+        self.assertIsNone(app.state()["online"]["error"])
+        # without configuration the app does not try at all
+        self.configure(online_url="")
+        calls = len(MockOnlineSite.seen)
+        app._update({})
+        self.assertEqual(len(MockOnlineSite.seen), calls)
+        self.assertFalse(app.state()["online"]["configured"])
+
+
 if __name__ == "__main__":
     unittest.main()

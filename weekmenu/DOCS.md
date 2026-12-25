@@ -184,3 +184,24 @@ content: >-
 ## Gegevens
 
 Alles staat in `/data/weekmenu.db` van de app en gaat mee in de Home Assistant-back-up.
+
+## Online site voor andere gezinnen
+
+Met de online versie van Weekmenu (map `online/` in de repository, op je eigen Cloudflare-account)
+maken andere gezinnen hun eigen weekmenu en boodschappenlijst. Die site kiest zelf uit de
+receptencatalogus die deze app haar bezorgt. De app stuurt alleen de catalogus door: hoofdgerechten
+met naam, foto, bereidingstijd, soort en ingrediënten. Je eigen menu's, instellingen, boodschappen
+en je Colruyt-koppeling blijven op de Pi.
+
+Instellen doe je in de configuratie van de app (Instellingen > Apps > Weekmenu beheer > Configuratie):
+
+- `online_url`: het adres van de site
+- `online_client_id` en `online_client_secret`: het service token van Cloudflare Access waarmee de
+  app zich aanmeldt
+
+Daarna publiceert de app de catalogus vanzelf, telkens na het ophalen van nieuwe recepten en alleen
+als er iets veranderd is. Op het tabblad **Status** zie je wanneer dat laatst gebeurde, en kun je
+met **Nu publiceren** meteen publiceren. Lukt publiceren niet, dan staat de reden daar; het eigen
+werk van de app loopt gewoon door.
+
+De volledige stappen voor Cloudflare staan in `online/README.md`.

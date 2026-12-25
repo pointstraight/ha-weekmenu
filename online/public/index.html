@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Weekmenu</title>
+<meta name="theme-color" content="#F2F5F8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0D1F33" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Weekmenu">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preload" href="fonts/figtree.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip" href="#main">Naar de inhoud</a>
+<header class="top">
+  <a class="brand" href="#vandaag">Weekmenu</a>
+  <a class="gear" href="#instellingen" id="settings-link" hidden>Instellingen</a>
+</header>
+<main id="main" tabindex="-1"><p class="loading">Even geduld, het menu wordt opgehaald…</p></main>
+<nav class="tabs" id="tabs" aria-label="Onderdelen" hidden>
+  <a href="#vandaag" data-view="vandaag">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/></svg>Vandaag</a>
+  <a href="#week" data-view="week">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>Week</a>
+  <a href="#boodschappen" data-view="boodschappen">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16l-1.5 10.5h-13zM8.5 9l3.5-6 3.5 6"/></svg>Boodschappen</a>
+</nav>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

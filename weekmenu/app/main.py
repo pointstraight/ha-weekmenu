@@ -17,13 +17,14 @@ import ai
 import colruyt
 import ha
 import matching
+import online
 import selector
 import shopping
 from crawler import BASE, Crawler
 from db import DB, TAGS, now_iso
 from recipe_parser import PARSER_VERSION
 
-VERSION = "0.5.2"
+VERSION = "0.6.0"
 PORT = int(os.environ.get("WEEKMENU_PORT", "8099"))
 DISPLAY_PORT = int(os.environ.get("WEEKMENU_DISPLAY_PORT", "8100"))   # read-only family display
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -82,6 +83,8 @@ class App:
                     # the weekly menu must not depend on the site being reachable that morning
                     self.job["error"] = f"bijwerken mislukt: {type(e).__name__}: {e}"
                     self.db.log(f"Catalogus bijwerken mislukt, menu wordt toch gemaakt: {e}", "warning")
+            if kind == "publish":
+                online.publish(self.db, prog, force=bool(kw.get("force")))
             if kind == "tidy":
                 prog["step"] = "boodschappenlijst opschonen (AI)"
                 shopping.tidy(self.db, kw["start"])
@@ -119,6 +122,12 @@ class App:
             if n:
                 self.db.log(f"AI heeft {n} onduidelijke recepten gelabeld")
         self.kv_set("last_update", now_iso())
+        if online.configured() and not self.stop.is_set():
+            # the online site for other households follows the catalogue by itself; it never blocks the Pi's own work
+            try:
+                online.publish(self.db, prog)
+            except online.PublishError as e:
+                self.db.log(f"Catalogus online publiceren mislukt: {e}", "warning")
 
     # -- scheduler ---------------------------------------------------------
     def local_now(self, settings):
@@ -232,6 +241,7 @@ class App:
             "menus": self.menus(settings, today),
             "pool": self.pool_stats(settings, today),
             "colruyt": colruyt.status(db),
+            "online": online.status(db),
             "selftest": self.kv_get("selftest"),
             "next_run": nxt.strftime("%Y-%m-%d %H:%M") if nxt else None,
             "log": db.q("SELECT ts, level, msg FROM log ORDER BY id DESC LIMIT 40"),
@@ -369,13 +379,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True})
             if path == "/api/job":
                 kind = body.get("kind")
-                if kind not in ("selftest", "update", "generate", "weekly", "tidy", "match", "fill"):
+                if kind not in ("selftest", "update", "generate", "weekly", "tidy", "match", "fill", "publish"):
                     return self._send(400, {"error": "onbekende taak"})
                 kw = {}
                 if body.get("start"):
                     kw["start"] = date.fromisoformat(body["start"])
                 if "use_ai" in body:
                     kw["use_ai"] = bool(body["use_ai"])
+                if kind == "publish":
+                    kw["force"] = bool(body.get("force"))
+                    if not online.configured():
+                        return self._send(400, {"error": "de online site is nog niet ingesteld in de configuratie van de app"})
                 if kind in ("match", "fill"):
                     kw["force"] = bool(body.get("force"))
                     if not kw.get("start"):

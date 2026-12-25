@@ -21,11 +21,15 @@ to the recipe. It fetches each recipe once, one request per second, and respects
 
 - `weekmenu/` – the app: `config.yaml`, `Dockerfile`, `DOCS.md` (user guide, Dutch) and `app/`
 - `tests/` – offline tests with a fake recipe site and a stand-in AI server
+- `online/` – Weekmenu online: a site on Cloudflare (free plan) where other households make their own
+  menu and shopping list from the catalogue this app publishes. See `online/README.md`.
 
 ## Develop and test
 
     python3 -m unittest discover -s tests        # all tests, no internet needed
     python3 tests/dev_server.py                   # UI on http://127.0.0.1:8099 against the fake site
+
+The online site has its own tests: `cd online && npm install && npm test`.
 
 Run against the real site outside Home Assistant:
 

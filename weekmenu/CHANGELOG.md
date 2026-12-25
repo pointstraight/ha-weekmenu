@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0
+- Nieuw: de app kan de receptencatalogus publiceren naar een online Weekmenu-site op je eigen Cloudflare-account, waar andere gezinnen hun eigen weekmenu en boodschappenlijst maken. Instellen met `online_url`, `online_client_id` en `online_client_secret` in de configuratie; publiceren gebeurt vanzelf na het ophalen van recepten en alleen als er iets veranderd is.
+- Tabblad Status toont wanneer de catalogus laatst gepubliceerd is, met een knop "Nu publiceren".
+- Alleen de catalogus wordt doorgestuurd; menu's, instellingen en boodschappen van dit gezin blijven op de Pi.
+
 ## 0.5.2
 - Collect&Go blokkeerde de app na een honderdtal zoekopdrachten kort na elkaar (HTTP 405). De app zoekt en vult de winkelmand nu veel trager en onregelmatiger, bewaart zoekresultaten enkele dagen, en zoekt alleen nog in het assortiment van je eigen winkel.
 - Bij een blokkade stopt de app netjes: wat gevonden is blijft bewaard, de app blijft 30 minuten weg (bij herhaling langer) en toont "Collect&Go pauzeert" in plaats van "Laatste taak mislukt".

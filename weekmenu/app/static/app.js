@@ -355,7 +355,22 @@ function renderStatus() {
       <tr><th>AI-verbruik, laatste 30 dagen</th><td>${u.calls} oproepen · ${u.input.toLocaleString("nl-BE")} tokens in · ${u.output.toLocaleString("nl-BE")} tokens uit</td></tr>
       <tr><th>Versie</th><td>${esc(S.version)} · parser ${S.parser_version}</td></tr>
     </tbody></table></div>
+    ${onlineCard(j.running)}
     <div class="card"><h2>Logboek</h2><div class="log">${S.log.map((l) => `<div class="${esc(l.level)}">${esc(fmtTs(l.ts))}  ${esc(l.msg)}</div>`).join("") || "leeg"}</div></div>`;
+}
+
+function onlineCard(busy) {
+  const o = S.online || {};
+  if (!o.configured) return `<div class="card"><h2>Online site voor andere gezinnen</h2>
+    <p class="muted">Niet ingesteld. Met een adres en een Cloudflare Access service token in de configuratie van de app (velden <code>online_url</code>, <code>online_client_id</code>, <code>online_client_secret</code>) publiceert de app de receptencatalogus naar je online Weekmenu-site. Menu's, instellingen en boodschappen van dit gezin worden nooit meegestuurd.</p></div>`;
+  return `<div class="card"><h2>Online site voor andere gezinnen</h2>
+    <table><tbody>
+      <tr><th>Adres</th><td><a href="${esc(o.url)}" target="_blank" rel="noopener">${esc(o.url)}</a></td></tr>
+      <tr><th>Laatst gepubliceerd</th><td>${o.pushed_at ? `${fmtTs(o.pushed_at)} · ${o.count} recepten` : "nog niet"}</td></tr>
+      ${o.error ? `<tr><th>Laatste poging</th><td class="bad">${esc(o.error)}</td></tr>` : ""}
+    </tbody></table>
+    <p class="muted" style="margin:8px 0">De catalogus wordt vanzelf gepubliceerd na elke keer dat nieuwe recepten worden opgehaald, en alleen als er iets veranderd is.</p>
+    <button class="btn" data-job="publish" ${busy ? "disabled" : ""}>Nu publiceren</button></div>`;
 }
 
 /* ---------- Events ---------- */
@@ -369,7 +384,7 @@ document.addEventListener("click", (e) => {
     document.querySelectorAll("main > section").forEach((s) => { s.hidden = s.id !== "tab-" + tab; });
     return render();
   }
-  if (d.job) return act(() => api("api/job", { kind: d.job }), { selftest: "Zelftest gestart", update: "Ophalen gestart", generate: "Voorstel wordt gemaakt" }[d.job]);
+  if (d.job) return act(() => api("api/job", { kind: d.job }), { selftest: "Zelftest gestart", update: "Ophalen gestart", generate: "Voorstel wordt gemaakt", publish: "Catalogus wordt gepubliceerd" }[d.job]);
   if (d.regen) return act(() => api("api/job", { kind: "generate", start: d.regen }), "Nieuw voorstel wordt gemaakt");
   if (d.replace) return act(() => api("api/replace", { start: d.start, day: d.replace }));
   if (d.never) return act(async () => { await api("api/recipe", { url: d.never, blocked: true }); await api("api/replace", { start: d.start, day: d.day }); }, "Gerecht wordt niet meer voorgesteld");
