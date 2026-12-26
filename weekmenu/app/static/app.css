@@ -30,6 +30,36 @@ main { max-width: 980px; margin: 0 auto; padding: 18px 16px 60px; }
 .pill { color: var(--accent); }
 .pill.busy { color: var(--poultry); }
 .pill.error { color: var(--danger); }
+/* What the app is doing: a waiting bar for single requests, a step list for jobs */
+.bar { display: block; height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 6px 0 4px; }
+.bar > span { display: block; height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.6s ease; }
+.bar.run > span { width: 35%; animation: slide 1.4s ease-in-out infinite; }
+@keyframes slide { from { margin-left: -35%; } to { margin-left: 100%; } }
+@media (prefers-reduced-motion: reduce) {
+  .bar > span { transition: none; }
+  .bar.run > span { animation: none; width: 100%; background: repeating-linear-gradient(90deg, var(--accent) 0 12px, var(--line) 12px 24px); }
+}
+#wait { position: sticky; top: 8px; z-index: 6; display: flex; align-items: center; gap: 12px; padding: 10px 14px; margin-bottom: 12px; border-radius: 8px;
+        background: var(--surface); border: 1px solid var(--line); font-size: 0.92rem; }
+#wait .bar { flex: 0 0 96px; margin: 0; }
+.job { position: sticky; top: 8px; z-index: 4; border-left: 5px solid var(--accent); max-height: 70vh; overflow: auto; }
+.job.done { border-left-color: var(--vegetarian); } .job.pause, .job.warnish { border-left-color: var(--poultry); } .job.error { border-left-color: var(--danger); }
+.job .result { margin: 10px 0 0; }
+.job details { margin-top: 8px; } .job summary { cursor: pointer; min-height: 32px; }
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.jobsteps { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+.jobsteps li { display: grid; grid-template-columns: 22px 1fr; gap: 6px; align-items: start; }
+.jobsteps .mark { text-align: center; color: var(--muted); }
+.jobsteps li.klaar .mark { color: var(--vegetarian); font-weight: 700; }
+.jobsteps li.bezig .mark { color: var(--accent); }
+.jobsteps li.bezig .what > .row > span:first-child { font-weight: 600; }
+.jobsteps li.mislukt .mark, .jobsteps li.gestopt .mark { color: var(--danger); }
+.jobsteps li.wacht, .jobsteps li.overgeslagen { color: var(--muted); }
+.jobsteps li.overgeslagen .what > .row > span:first-child { text-decoration: line-through; }
+.jobsteps .row { flex-wrap: nowrap; align-items: baseline; }
+.jobsteps .row > span:first-child { min-width: 0; }
+.jobsteps .note::before { content: " · "; }
+@media (max-width: 600px) { .jobsteps .note { display: block; } .jobsteps .note::before { content: none; } }
 .chip.fish { color: var(--fish); } .chip.vegetarian { color: var(--vegetarian); } .chip.poultry { color: var(--poultry); }
 .chip.meat { color: var(--meat); } .chip.other { color: var(--other); }
 button.btn, a.btn { font: inherit; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 8px 14px; cursor: pointer; min-height: 40px; text-decoration: none; display: inline-flex; align-items: center; }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.3
+- Nieuw statuspaneel bovenaan elk tabblad: zodra de app iets doet, zie je de stappen van die taak, welke stap bezig is, hoeveel er al gedaan is (bijvoorbeeld 49 van 74), hoe lang het nog ongeveer duurt en wat er daarna nog komt.
+- Wanneer AI aan het werk is, staat dat erbij, met hoe lang het al duurt.
+- Na afloop blijft het resultaat staan ("69 producten gekozen, 5 niet gevonden") tot je het sluit; een fout of een pauze van Collect&Go staat er met de reden bij.
+- Ook korte acties zoals de Collect&Go-test tonen een balk zolang de app op antwoord wacht.
+
 ## 0.6.2
 - Boodschappenlijnen die hetzelfde Colruyt-product kregen (dooiers, eierdooier en eieren worden alle drie "eieren 12 st") gaan nu samen als één product in de winkelmand, met het aantal verpakkingen voor de opgetelde hoeveelheid. Vroeger kreeg elke lijn haar eigen verpakking.
 - Bij zulke lijnen staat erbij met welke andere lijnen ze samengaan; de geschatte prijs telt het product één keer.

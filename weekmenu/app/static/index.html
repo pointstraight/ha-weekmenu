@@ -10,7 +10,6 @@
 <body>
 <header class="top">
   <h1>Weekmenu</h1>
-  <span id="job" class="pill" hidden></span>
   <nav id="tabs" role="tablist">
     <button role="tab" data-tab="menu" aria-selected="true">Menu</button>
     <button role="tab" data-tab="shopping" aria-selected="false">Boodschappen</button>
@@ -22,6 +21,8 @@
   </nav>
 </header>
 <main>
+  <div id="wait" hidden><span class="bar run"><span></span></span><span id="waittext"></span></div>
+  <section id="jobpanel" aria-live="polite" hidden></section>
   <div id="toast" role="status" aria-live="polite" hidden></div>
   <section id="tab-menu"></section>
   <section id="tab-shopping" hidden></section>

@@ -17,6 +17,7 @@ import ai
 import selector
 import shopping
 from db import DEFAULT_SETTINGS, TAGS, now_iso
+from progress import begin, note
 
 RECIPE_BASE = "https://dagelijksekost.vrt.be/gerechten/"
 PART_BYTES = 400_000          # a part is stored as one database value on the other side; small keeps the Worker cheap
@@ -91,6 +92,9 @@ def export(db):
     return manifest, parts
 
 
+STEP_COMPARE, STEP_PUBLISH = "Online catalogus vergelijken", "Catalogus online publiceren"
+
+
 class PublishError(Exception):
     pass
 
@@ -154,12 +158,13 @@ def publish(db, progress=None, force=False):
         manifest, parts = export(db)
         if not manifest["count"]:
             raise PublishError("de catalogus is nog leeg")
-        progress.update(step="online catalogus vergelijken")
+        begin(progress, STEP_COMPARE)
         remote = _call("GET", "/api/push/status")
         if not force and remote.get("version") == manifest["version"]:
             _remember(db, version=manifest["version"], count=manifest["count"], error=None)
+            note(progress, "niets veranderd")
             return "unchanged"
-        progress.update(step="catalogus publiceren", total=len(parts), done=0)
+        begin(progress, STEP_PUBLISH, total=len(parts))
         _call("POST", "/api/push/begin", manifest)
         for n, part in enumerate(parts):
             _call("PUT", f"/api/push/part/{manifest['version']}/{n}", part.encode())

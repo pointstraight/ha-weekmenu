@@ -15,6 +15,7 @@ import ai
 import colruyt
 import shopping
 from db import now_iso
+from progress import begin, note, tick
 
 MAX_CANDIDATES = 10         # products shown per line, and offered to the AI
 SEARCH_SIZE = 16            # asked from the shop: some of them are not available
@@ -235,13 +236,28 @@ def _cached_search(db, client, term):
     return found
 
 
-def _ai_choose(db, todo, settings):
+STEP_TERMS, STEP_SEARCH, STEP_PICK_AI, STEP_PICK = "Zoektermen bepalen (AI)", "Producten zoeken bij Colruyt", "Producten kiezen (AI)", "Producten kiezen"
+STEP_SEARCH_2, STEP_PICK_2 = "Tweede zoekronde bij Colruyt", "Tweede keuze (AI)"
+STEP_FILL = "Producten in de winkelmand zetten"
+
+
+def match_steps(db):
+    """The steps match_menu() will go through with the current settings, for the status panel."""
+    use_ai = bool(db.get_settings()["ai_matching"] and ai.available())
+    return [STEP_TERMS if use_ai else None, STEP_SEARCH, STEP_PICK_AI if use_ai else STEP_PICK]
+
+
+def _ai_choose(db, todo, settings, progress=None):
     """The AI picks a product and a number of packs per line, a few lines per call.
     Returns {index in todo: (pick or None, qty)}; validated. Lines of a failed call are left to the rule."""
     system = MATCH_SYSTEM.format(preference=PREFERENCES.get(settings["brand_preference"], PREFERENCES["goedkoop"]))
     out = {}
+    if progress is not None:
+        progress.update(total=math.ceil(len(todo) / PICK_BATCH), done=0, last="")
     for first in range(0, len(todo), PICK_BATCH):
         batch = todo[first:first + PICK_BATCH]
+        if progress is not None:
+            progress["last"] = f"{batch[0][0]['name']} tot {batch[-1][0]['name']}"
         lines = []
         for n, (item, cands) in enumerate(batch):
             lines.append(f'{n}. {item["name"]} | nodig: {item["amount"] or "onbepaald"}')
@@ -252,7 +268,9 @@ def _ai_choose(db, todo, settings):
             result = ai.extract_json(ai.call(db, "matching", system, "\n".join(lines), max_tokens=400 + 40 * len(batch), think=True))
         except Exception as e:
             db.log(f"AI-keuze van producten mislukt voor {len(batch)} lijnen, regels gebruikt: {e}", "warning")
+            tick(progress)
             continue
+        tick(progress)
         for entry in result if isinstance(result, list) else []:
             try:
                 n = int(entry["id"])
@@ -296,18 +314,17 @@ def match_menu(db, start, progress, stop, force=False):
             summary["remembered"] += 1
         else:
             need.append(item)
-    progress.update(total=len(need), done=0, last="")
     if need and colruyt.blocked_minutes("search"):
         raise colruyt.RateLimited(f"Collect&Go blokkeert de app tijdelijk. Zoeken kan opnieuw over ongeveer "
                                   f"{colruyt.blocked_minutes('search')} minuten; {len(need)} producten zijn nog niet gezocht.")
     use_ai = bool(settings["ai_matching"] and ai.available())
     if need and use_ai:
-        progress["step"] = "zoektermen bepalen (AI)"
+        begin(progress, STEP_TERMS)
     queue = {key: list(terms) for key, terms in _search_terms(db, need, settings).items()}
     results, pending, blocked, rejected = {}, list(need), None, {}
     for attempt in range(2):                      # second round: lines where the AI found no fit and another term is left
         todo = []
-        progress["step"] = "producten zoeken bij Colruyt"
+        begin(progress, STEP_SEARCH if attempt == 0 else STEP_SEARCH_2, total=len(pending))
         for item in pending:
             if stop.is_set():
                 break
@@ -319,16 +336,18 @@ def match_menu(db, start, progress, stop, force=False):
             except colruyt.RateLimited as e:
                 blocked = e
                 break
-            if attempt == 0:
-                progress["done"] += 1
+            progress["done"] += 1
             if cands:
                 todo.append((item, cands))
             else:
                 results.setdefault(item["key"], {"status": "none", "candidates": [], "by": "zoeken"})
         picks = {}
+        note(progress, f"{len(todo)} van {len(pending)} met resultaten")
         if todo and use_ai:
-            progress["step"] = "producten kiezen (AI)"
-            picks = _ai_choose(db, todo, settings)
+            begin(progress, STEP_PICK_AI if attempt == 0 else STEP_PICK_2)
+            picks = _ai_choose(db, todo, settings, progress)
+        elif todo:
+            begin(progress, STEP_PICK)
         pending = []
         for n, (item, cands) in enumerate(todo):
             if n in picks:
@@ -416,7 +435,8 @@ def fill_cart(db, start, progress, stop):
     todo = [(i, stored[i["key"]]) for i in items
             if stored.get(i["key"], {}).get("status") == "matched" and not stored[i["key"]].get("added_at")]
     groups = _same_product(todo)
-    progress.update(total=len(groups), done=0, ok=0, failed=0, last="")
+    begin(progress, STEP_FILL, total=len(groups))
+    progress.update(ok=0, failed=0)
     for entry_id, lines in groups.items():
         if stop.is_set():
             break

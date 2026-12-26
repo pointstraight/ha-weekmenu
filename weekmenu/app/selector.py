@@ -12,6 +12,8 @@ from datetime import date, datetime, timedelta
 
 import ai
 from db import TAGS, now_iso
+from progress import begin, note
+from progress import skip as skip_step
 
 DAY_NAMES = ["maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag"]
 TAG_NL = {"fish": "vis", "vegetarian": "vegetarisch", "poultry": "gevogelte", "meat": "vlees", "other": "gemengd"}
@@ -272,8 +274,18 @@ def local_today(settings):
         return date.today()
 
 
-def generate(db, start=None, use_ai=None, seed=None, today=None):
+STEP_FILTER, STEP_AI, STEP_RULES = "Recepten filteren op je instellingen", "Gerechten kiezen (AI)", "Regels controleren en menu bewaren"
+
+
+def generate_steps(db, use_ai=None):
+    """The steps generate() will go through with the current settings, for the status panel."""
+    want_ai = db.get_settings()["ai_selection"] if use_ai is None else use_ai
+    return [STEP_FILTER, STEP_AI if want_ai and ai.available() else None, STEP_RULES]
+
+
+def generate(db, start=None, use_ai=None, seed=None, today=None, progress=None):
     """Create (or recreate) the menu starting on `start`. Returns the start date."""
+    begin(progress, STEP_FILTER)
     settings = db.get_settings()
     today = today or local_today(settings)
     start = _period(db, settings, today, start)
@@ -292,9 +304,13 @@ def generate(db, start=None, use_ai=None, seed=None, today=None):
     reasons, method = {}, "regels"
     want_ai = settings["ai_selection"] if use_ai is None else use_ai
     plan, problems = None, None
+    note(progress, f"{len(pool)} gerechten komen in aanmerking")
     if want_ai and ai.available() and len(pool) >= 14:
         try:
+            begin(progress, STEP_AI)
             chosen = _ai_plan(db, pool, days, settings, rng)
+            note(progress, f"{len(chosen)} van 7 dagen gekozen")
+            begin(progress, STEP_RULES)
             fixed = {d: rec for d, (rec, _) in chosen.items()}
             cand, cand_problems = pick(pool, days, settings, rng, fixed=fixed)
             # Drop AI choices one by one if they break a rule. A rule that cannot be met anyway (too few recipes
@@ -308,9 +324,14 @@ def generate(db, start=None, use_ai=None, seed=None, today=None):
             method = "AI + regels" if reasons else "regels"
         except Exception as e:
             db.log(f"AI-keuze mislukt, regels gebruikt: {e}", "warning")
+            note(progress, "mislukt, de regels kiezen")
+    else:
+        skip_step(progress, STEP_AI, "te weinig gerechten om uit te kiezen" if want_ai and ai.available() else "")
     if plan is None:
+        begin(progress, STEP_RULES)
         plan, problems = pick(pool, days, settings, rng)
     problems = problems + mix_advice(plan, pool, days, settings, problems)
+    note(progress, "; ".join(p for p in problems if not p.startswith("Tip:")) or "alle regels gehaald")
     ts = now_iso()
     db.x("INSERT INTO menus(start, created_at, status, method, notes) VALUES(?,?,?,?,?)",
          (start.isoformat(), ts, "proposed", method, json.dumps(problems, ensure_ascii=False)))

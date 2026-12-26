@@ -1389,6 +1389,105 @@ class MatchingTests(unittest.TestCase):
             srv.shutdown()
 
 
+class ProgressTests(unittest.TestCase):
+    """What a running job tells the screen: steps, counts and a result."""
+
+    def test_steps_go_from_waiting_to_done(self):
+        from progress import Progress, begin, note, skip, tick
+        p = Progress("Recepten bijwerken").plan("Lijst ophalen", "Recepten ophalen", None, "Labelen (AI)", "Publiceren")
+        self.assertEqual([(s["label"], s["state"], s["ai"]) for s in p["steps"]],
+                         [("Lijst ophalen", "wacht", False), ("Recepten ophalen", "wacht", False), ("Labelen (AI)", "wacht", True), ("Publiceren", "wacht", False)])
+        p.begin("Lijst ophalen")
+        p.note("12 nieuw")
+        p.begin("Recepten ophalen", total=12)
+        for name in ("a", "b", "c"):
+            tick(p, name)
+        self.assertEqual((p["step"], p["done"], p["total"], p["last"]), ("Recepten ophalen", 3, 12, "c"))
+        self.assertEqual([(s["state"], s["note"]) for s in p["steps"][:2]], [("klaar", "12 nieuw"), ("bezig", "")])
+        skip(p, "Labelen (AI)", "geen sleutel")
+        begin(p, "Tweede ronde")                       # a step nobody announced is added at the end
+        p.finish()
+        self.assertEqual([(s["label"], s["state"]) for s in p["steps"]],
+                         [("Lijst ophalen", "klaar"), ("Recepten ophalen", "klaar"), ("Labelen (AI)", "overgeslagen"),
+                          ("Publiceren", "overgeslagen"), ("Tweede ronde", "klaar")])
+        self.assertEqual((p["steps"][1]["done"], p["steps"][1]["total"]), (3, 12))
+        self.assertIsNotNone(p["steps"][1]["seconds"])
+        json.dumps(p)                                   # goes to the browser as it is
+        plain = {}                                      # code that gets a plain dict keeps working
+        begin(plain, "Zoeken", total=4)
+        tick(plain, "melk")
+        note(plain, "x")
+        skip(plain, "y")
+        self.assertEqual(plain, {"step": "Zoeken", "done": 1, "total": 4, "last": "melk"})
+
+    def test_jobs_report_steps_and_a_result(self):
+        from main import App
+        db = DB(os.path.join(tempfile.mkdtemp(), "p.db"))
+        fill_catalog(db)
+        app = App(db)
+
+        def run(kind, **kw):
+            self.assertTrue(app.start_job(kind, **kw))
+            for _ in range(200):
+                if not app.job["running"]:
+                    break
+                time.sleep(0.05)
+            return app.state()["job"]
+
+        job = run("generate")
+        self.assertEqual(job["progress"]["title"], "Weekmenu maken")
+        self.assertEqual([(s["label"], s["state"]) for s in job["progress"]["steps"]],
+                         [("Recepten filteren op je instellingen", "klaar"), ("Regels controleren en menu bewaren", "klaar")])
+        self.assertIn("gerechten komen in aanmerking", job["progress"]["steps"][0]["note"])
+        self.assertEqual(job["progress"]["steps"][1]["note"], "alle regels gehaald")
+        self.assertRegex(job["result"], r"^menu vanaf \d+/\d+ gemaakt \(regels\)$")
+        self.assertEqual((job["error"], job["ai_busy"], job["progress"]["step"]), (None, None, "klaar"))
+        # a job that fails says so on the step that was running
+        app.crawler.refresh_index = lambda: (_ for _ in ()).throw(RuntimeError("site onbereikbaar"))
+        job = run("update")
+        self.assertIn("site onbereikbaar", job["error"])
+        self.assertIsNone(job["result"])
+        self.assertEqual([(s["label"], s["state"]) for s in job["progress"]["steps"]],
+                         [("Lijst van recepten ophalen bij Dagelijkse Kost", "mislukt"), ("Nieuwe recepten ophalen", "overgeslagen")])
+        # the weekly run goes on without the update: that step is marked, the menu is still made
+        job = run("weekly")
+        states = {s["label"]: s["state"] for s in job["progress"]["steps"]}
+        self.assertEqual(states["Lijst van recepten ophalen bij Dagelijkse Kost"], "mislukt")
+        self.assertEqual(states["Regels controleren en menu bewaren"], "klaar")
+        self.assertIn("menu vanaf", job["result"])
+        self.assertIn("bijwerken mislukt", job["error"])
+
+    def test_ai_call_in_flight_is_visible(self):
+        import ai
+
+        class Slow(MockAI):
+            def do_POST(self):
+                time.sleep(0.4)
+                super().do_POST()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        old_url, ai.API_URL = ai.API_URL, f"http://127.0.0.1:{srv.server_address[1]}/v1/messages"
+        os.environ["ANTHROPIC_API_KEY"] = "test-key"
+        db = DB(os.path.join(tempfile.mkdtemp(), "b.db"))
+        try:
+            self.assertIsNone(ai.busy())
+            t = threading.Thread(target=lambda: ai.call(db, "selection", "plan", "2026-12-01\n1 | Stoemp", max_tokens=900))
+            t.start()
+            time.sleep(0.15)
+            self.assertEqual(ai.busy()["purpose"], "selection")
+            t.join()
+            self.assertIsNone(ai.busy())
+            ai.API_URL = "http://127.0.0.1:9/v1/messages"           # a failed call is not left hanging on the screen
+            with self.assertRaises(Exception):
+                ai.call(db, "selection", "plan", "x")
+            self.assertIsNone(ai.busy())
+        finally:
+            ai.API_URL = old_url
+            os.environ.pop("ANTHROPIC_API_KEY", None)
+            srv.shutdown()
+
+
 class MockOnlineSite(BaseHTTPRequestHandler):
     """Stand-in for the online site behind Cloudflare Access: it only knows one service token."""
     seen, parts, current, pending = [], {}, None, None

@@ -24,29 +24,84 @@ function toast(msg) {
   t.textContent = msg; t.hidden = false;
   clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 5000);
 }
-async function act(fn, done) {
-  try { await fn(); if (done) toast(done); } catch (e) { toast(e.message); }
+// While the server works on a request, a bar says so: nothing happens silently.
+let waiting = 0;
+function wait(on, label) {
+  waiting = Math.max(0, waiting + (on ? 1 : -1));
+  clearTimeout(wait.t);
+  if (!waiting) { $("#wait").hidden = true; return; }
+  $("#waittext").textContent = label || "Bezig…";
+  wait.t = setTimeout(() => { $("#wait").hidden = !waiting; }, 350);     // quick answers show no bar at all
+}
+async function act(fn, done, label) {
+  wait(true, label);
+  try { await fn(); if (done) toast(done); } catch (e) { toast(e.message); } finally { wait(false); }
   await refresh(true);
 }
 async function refresh(force) {
   try { S = await api("api/state"); } catch (e) { toast("Geen verbinding: " + e.message); return; }
+  jobSeenAt = Date.now();
   renderJob();
   const editing = document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
   if (force || !(editing || tab === "settings" || tab === "colruyt")) render();
   clearTimeout(timer);
-  timer = setTimeout(refresh, S.job.running ? 2500 : 30000);
+  timer = setTimeout(refresh, S.job.running ? 1500 : 30000);
+}
+
+/* ---------- What the app is doing: one panel, on every tab ---------- */
+let jobSeenAt = 0;       // when the last state arrived, to keep the clocks running between two refreshes
+let jobClosed = null;    // "finished" stamp of the result the user closed
+try { jobClosed = sessionStorage.getItem("weekmenu.jobclosed"); } catch (e) { /* storage not available */ }
+const duration = (s) => { s = Math.max(0, Math.round(s)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`; };
+const roughly = (s) => (s < 50 ? "minder dan een minuut" : `ongeveer ${Math.max(1, Math.round(s / 60))} min`);
+function stepRow(s, p, running, extra) {
+  const mark = { klaar: "✓", bezig: "●", wacht: "○", overgeslagen: "–", gestopt: "■", mislukt: "✕" }[s.state] || "○";
+  const active = s.state === "bezig" && running;
+  let right = "", under = "";
+  if (active) {
+    const secs = Date.now() / 1000 - p.step_started + extra, total = p.total || 0, done = p.done || 0;
+    const ai = S.job.ai_busy;
+    if (total) {
+      const left = done >= 2 ? roughly((total - done) * (secs / done)) : "";
+      right = `${done} van ${total}`;
+      under = `<div class="bar"><span style="width:${Math.min(100, Math.round(done / total * 100))}%"></span></div>
+        <div class="muted">${[left && done < total ? "nog " + left : "", ai ? `AI is aan het werk (${duration(ai.seconds + extra)})` : "", esc(p.last || "")].filter(Boolean).join(" · ")}</div>`;
+    } else {
+      right = duration(secs);
+      under = `<div class="bar run"><span></span></div>
+        <div class="muted">${ai ? `AI is aan het werk (${duration(ai.seconds + extra)})` : s.ai ? "Wacht op AI…" : esc(p.last || "Bezig…")}</div>`;
+    }
+  } else if (s.state === "klaar" || s.state === "gestopt" || s.state === "mislukt") {
+    right = [s.total ? `${s.done} van ${s.total}` : "", s.seconds != null ? duration(s.seconds) : ""].filter(Boolean).join(" · ");
+  }
+  const note = s.note && !active ? `<span class="note muted">${esc(s.note)}</span>` : "";
+  return `<li class="${esc(s.state)}"><span class="mark" aria-hidden="true">${mark}</span>
+    <div class="what"><div class="row spread"><span>${esc(s.label)}${note}</span><span class="muted num">${right}</span></div>${under}</div></li>`;
 }
 function renderJob() {
-  const el = $("#job"), j = S.job;
+  const el = $("#jobpanel"), j = S.job, p = j.progress || {};
+  const extra = (Date.now() - jobSeenAt) / 1000;
+  const steps = (p.steps || []).map((s) => stepRow(s, p, j.running, extra)).join("");
   if (j.running) {
-    const p = j.progress || {};
-    el.className = "pill busy"; el.hidden = false;
-    el.textContent = "Bezig: " + (p.step || j.kind) + (p.total ? ` ${p.done}/${p.total}` : "");
-    el.title = "";
-  } else if (j.error) { el.className = "pill error"; el.hidden = false; el.textContent = "Laatste taak mislukt"; el.title = j.error + " (details op het tabblad Status)"; }
-  else if (j.notice) { el.className = "pill busy"; el.hidden = false; el.textContent = "Collect&Go pauzeert"; el.title = j.notice; }
-  else el.hidden = true;
+    const since = (Date.now() - new Date(j.started).getTime()) / 1000;
+    el.className = "card job busy"; el.hidden = false;
+    el.innerHTML = `<div class="row spread"><h2>${esc(p.title || "Bezig")}</h2>
+        <span class="row"><span class="muted num">${duration(since)}</span><button class="btn small danger" id="stop">Stop</button></span></div>
+      <ol class="jobsteps">${steps}</ol>`;
+    return;
+  }
+  if (!j.finished || jobClosed === j.finished || Date.now() - new Date(j.finished).getTime() > 6 * 3600 * 1000) { el.hidden = true; return; }
+  const state = j.error && !j.result ? "error" : j.notice ? "pause" : j.error ? "warnish" : "done";
+  const head = { error: "Mislukt", pause: "Onderbroken", warnish: "Klaar, met een probleem", done: "Klaar" }[state];
+  el.className = "card job " + state; el.hidden = false;
+  el.innerHTML = `<div class="row spread"><h2>${head}: ${esc(p.title || "")}</h2>
+      <span class="row"><span class="muted">${fmtTs(j.finished)}</span><button class="btn small" id="jobclose">Sluiten</button></span></div>
+    ${j.result ? `<p class="result">${esc(j.result[0].toUpperCase() + j.result.slice(1))}.</p>` : ""}
+    ${j.notice ? `<p class="result">${esc(j.notice)}</p>` : ""}
+    ${j.error ? `<p class="result bad">${esc(j.error)}</p>` : ""}
+    <details><summary class="muted">Stappen</summary><ol class="jobsteps">${steps}</ol></details>`;
 }
+setInterval(() => { if (S && S.job.running) renderJob(); }, 1000);     // the clocks tick between two refreshes
 function render() {
   ({ menu: renderMenu, shopping: renderShopping, colruyt: renderColruyt, settings: renderSettings, catalog: renderCatalog, status: renderStatus })[tab]();
 }
@@ -224,8 +279,9 @@ function renderColruyt() {
     <p class="muted">Niet-officiële koppeling: Colruyt biedt geen publieke toegang, dus dit kan zonder waarschuwing stoppen met werken. Bestellen en betalen doe je altijd zelf in Collect&amp;Go.</p>
     ${body}</div>`;
 }
-async function cgAct(fn, done) {
-  try { const r = await fn(); if (r && r.steps) cgResult = r; if (done) toast(done); } catch (e) { toast(e.message); }
+async function cgAct(fn, done, label) {
+  wait(true, label);
+  try { const r = await fn(); if (r && r.steps) cgResult = r; if (done) toast(done); } catch (e) { toast(e.message); } finally { wait(false); }
   await refresh(true);
 }
 
@@ -322,9 +378,7 @@ function renderCatalog() {
   $("#cat-top").innerHTML = `<div class="card">
     <div class="row spread"><h2>Catalogus</h2><div class="row">
       <button class="btn" data-job="selftest" ${busy ? "disabled" : ""}>Zelftest</button>
-      <button class="btn primary" data-job="update" ${busy ? "disabled" : ""}>Nieuwe recepten ophalen</button>
-      ${busy ? `<button class="btn danger" id="stop">Stop</button>` : ""}</div></div>
-    ${busy && p.total ? `<div style="margin-top:12px"><progress max="${p.total}" value="${p.done}"></progress><div class="muted">${p.done} van ${p.total} · ${esc(p.last || "")}</div></div>` : ""}
+      <button class="btn primary" data-job="update" ${busy ? "disabled" : ""}>Nieuwe recepten ophalen</button></div></div>
     <div class="stats" style="margin-top:14px">${stat(c.ok, "recepten gelezen")}${stat(c.main, "hoofdgerechten")}${stat(c.main_quick, `binnen ${S.settings.weekday_max_minutes} min`)}
       ${stat(c.todo, "nog op te halen")}${stat(c.nodata + c.failed, "mislukt")}${stat(c.blocked, "nooit meer")}</div>
     <p class="muted" style="margin:12px 0 0">Bron: ${esc(S.source)} · laatst bijgewerkt ${fmtTs(c.last_update)}
@@ -384,17 +438,18 @@ document.addEventListener("click", (e) => {
     document.querySelectorAll("main > section").forEach((s) => { s.hidden = s.id !== "tab-" + tab; });
     return render();
   }
-  if (d.job) return act(() => api("api/job", { kind: d.job }), { selftest: "Zelftest gestart", update: "Ophalen gestart", generate: "Voorstel wordt gemaakt", publish: "Catalogus wordt gepubliceerd" }[d.job]);
-  if (d.regen) return act(() => api("api/job", { kind: "generate", start: d.regen }), "Nieuw voorstel wordt gemaakt");
-  if (d.replace) return act(() => api("api/replace", { start: d.start, day: d.replace }));
+  if (d.job) return act(() => api("api/job", { kind: d.job }), null, "Taak starten…");
+  if (d.regen) return act(() => api("api/job", { kind: "generate", start: d.regen }), null, "Taak starten…");
+  if (d.replace) return act(() => api("api/replace", { start: d.start, day: d.replace }), null, "Ander gerecht zoeken…");
   if (d.never) return act(async () => { await api("api/recipe", { url: d.never, blocked: true }); await api("api/replace", { start: d.start, day: d.day }); }, "Gerecht wordt niet meer voorgesteld");
   if (d.approve) return act(() => api("api/approve", { start: d.approve, undo: !!d.undo }), d.undo ? "Menu heropend" : "Menu goedgekeurd");
-  if (t.id === "cgconnect") { const v = $("#cgpaste").value; if (!v.trim()) return toast("Plak eerst de gekopieerde sessie"); t.disabled = true; return cgAct(() => api("api/colruyt/connect", { paste: v }), "Sessie bewaard en gecontroleerd"); }
+  if (t.id === "cgconnect") { const v = $("#cgpaste").value; if (!v.trim()) return toast("Plak eerst de gekopieerde sessie"); t.disabled = true; return cgAct(() => api("api/colruyt/connect", { paste: v }), "Sessie bewaard en gecontroleerd", "Sessie controleren bij Collect&Go…"); }
   if (t.id === "cgcopy") return navigator.clipboard.writeText($("#cgdebug").textContent).then(() => toast("Details gekopieerd"), () => toast("Kopiëren lukt hier niet; selecteer de tekst"));
   if (t.id === "cgdisconnect") { cgResult = null; return cgAct(() => api("api/colruyt/disconnect", {}), "Verbinding verbroken"); }
-  if (d.cgtest) { t.disabled = true; t.textContent = "Bezig…"; return cgAct(() => api("api/colruyt/test", { mode: d.cgtest, query: ($("#cgq") || {}).value || "melk" })); }
+  if (d.cgtest) { t.disabled = true; t.textContent = "Bezig…"; return cgAct(() => api("api/colruyt/test", { mode: d.cgtest, query: ($("#cgq") || {}).value || "melk" }), null,
+    { read: "Winkelmand lezen bij Collect&Go…", search: "Zoeken bij Collect&Go…", write: "Testproduct zoeken, toevoegen, controleren en weer verwijderen. Dat duurt ongeveer 10 seconden…" }[d.cgtest] || "Collect&Go testen…"); }
   if (d.cgjob) return act(() => api("api/job", { kind: d.cgjob, start: d.start, force: d.force === "1" }), d.cgjob === "match" ? "Producten worden gezocht. Dat gaat bewust traag, ongeveer 8 seconden per product, zodat Collect&Go de app niet blokkeert." : "Producten worden in je winkelmand gezet");
-  if (d.tidy) return act(() => api("api/job", { kind: "tidy", start: d.tidy }), "Lijst wordt opgeschoond");
+  if (d.tidy) return act(() => api("api/job", { kind: "tidy", start: d.tidy }), null, "Taak starten…");
   if (t.id === "shopdetails") { shopDetails = !shopDetails; return renderShopping(); }
   if (t.id === "toggleings") {
     showIngredients = !showIngredients;
@@ -403,7 +458,12 @@ document.addEventListener("click", (e) => {
   }
   if (t.id === "shopcopy") return navigator.clipboard.writeText(shopText(shopMenu())).then(() => toast("Lijst gekopieerd"), () => toast("Kopiëren lukt hier niet"));
   if (d.delete) return act(() => api("api/delete", { start: d.delete }), "Menu verwijderd");
-  if (t.id === "stop") return act(() => api("api/stop", {}), "Stoppen…");
+  if (t.id === "stop") return act(() => api("api/stop", {}), "Stoppen na de stap die nu loopt…");
+  if (t.id === "jobclose") {
+    jobClosed = S.job.finished;
+    try { sessionStorage.setItem("weekmenu.jobclosed", jobClosed); } catch (e) { /* storage not available */ }
+    return renderJob();
+  }
   if (t.id === "rsearch") return searchRecipes();
   if (t.id === "copy") return navigator.clipboard.writeText($("#report").textContent).then(() => toast("Rapport gekopieerd"), () => toast("Kopiëren lukt hier niet; selecteer de tekst"));
 });

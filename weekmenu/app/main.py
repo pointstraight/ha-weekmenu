@@ -19,12 +19,13 @@ import ha
 import matching
 import online
 import selector
+from progress import FAILED, STOPPED, Progress, begin, note
 import shopping
 from crawler import BASE, Crawler
 from db import DB, TAGS, now_iso
 from recipe_parser import PARSER_VERSION
 
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 PORT = int(os.environ.get("WEEKMENU_PORT", "8099"))
 DISPLAY_PORT = int(os.environ.get("WEEKMENU_DISPLAY_PORT", "8100"))   # read-only family display
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -32,11 +33,19 @@ ALLOWED_CLIENTS = {"172.30.32.2", "127.0.0.1", "::1"}  # HA ingress proxy only
 DEV = bool(os.environ.get("WEEKMENU_DEV"))
 
 
+JOB_TITLES = {"selftest": "Zelftest", "update": "Recepten bijwerken", "weekly": "Wekelijkse run: recepten bijwerken en menu maken",
+              "generate": "Weekmenu maken", "tidy": "Boodschappenlijst opschonen", "match": "Producten zoeken bij Colruyt",
+              "fill": "Winkelmand vullen", "publish": "Catalogus online publiceren"}
+STEP_SELFTEST, STEP_TIDY = "Vijf recepten ophalen en ontleden", "Boodschappenlijst groeperen (AI)"
+STEP_INDEX, STEP_FETCH, STEP_TAG = "Lijst van recepten ophalen bij Dagelijkse Kost", "Nieuwe recepten ophalen", "Onduidelijke recepten labelen (AI)"
+
+
 class App:
     def __init__(self, db=None):
         self.db = db or DB()
         self.crawler = Crawler(self.db)
-        self.job = {"running": False, "kind": None, "started": None, "finished": None, "error": None, "notice": None, "progress": {}}
+        self.job = {"running": False, "kind": None, "started": None, "finished": None, "error": None, "notice": None, "result": None,
+                    "progress": {}}
         self.job_lock = threading.Lock()
         self.stop = threading.Event()
         self.shutdown = threading.Event()
@@ -61,42 +70,59 @@ class App:
             if self.job["running"]:
                 return False
             self.stop.clear()
-            self.job.update(running=True, kind=kind, started=now_iso(), finished=None, error=None, notice=None,
-                            progress={"step": "start"})
+            self.job.update(running=True, kind=kind, started=now_iso(), finished=None, error=None, notice=None, result=None,
+                            progress=Progress(JOB_TITLES.get(kind, kind)))
         threading.Thread(target=self._run_job, args=(kind, kw), daemon=True).start()
         return True
 
     def _run_job(self, kind, kw):
         prog = self.job["progress"]
+        results = []
         try:
+            settings = self.db.get_settings()
+            tagging = settings["ai_tagging"] and ai.available()
+            update = [STEP_INDEX, STEP_FETCH, STEP_TAG if tagging else None, online.STEP_PUBLISH if online.configured() else None]
+            prog.plan(*{"selftest": [STEP_SELFTEST], "update": update, "publish": [online.STEP_COMPARE, online.STEP_PUBLISH],
+                        "weekly": update + selector.generate_steps(self.db, kw.get("use_ai")),
+                        "generate": selector.generate_steps(self.db, kw.get("use_ai")), "tidy": [STEP_TIDY],
+                        "match": matching.match_steps(self.db), "fill": [matching.STEP_FILL]}.get(kind, []))
             if kind == "selftest":
-                prog["step"] = "zelftest"
+                prog.begin(STEP_SELFTEST)
                 report = self.crawler.selftest()
                 self.kv_set("selftest", report)
                 self.db.log("Zelftest: " + json.dumps(report.get("summary") or report.get("index_error"), ensure_ascii=False))
+                summary = report.get("summary")
+                results.append(f"{summary['recipes_ok']} van {len(report.get('recipes') or [])} recepten goed ontleed" if summary
+                               else "de lijst van recepten was niet op te halen")
             if kind in ("update", "weekly"):
                 try:
-                    self._update(prog)
+                    results.append(self._update(prog))
                 except Exception as e:
                     if kind == "update":
                         raise
                     # the weekly menu must not depend on the site being reachable that morning
                     self.job["error"] = f"bijwerken mislukt: {type(e).__name__}: {e}"
                     self.db.log(f"Catalogus bijwerken mislukt, menu wordt toch gemaakt: {e}", "warning")
+                    prog.fail("mislukt, het menu wordt toch gemaakt")
             if kind == "publish":
-                online.publish(self.db, prog, force=bool(kw.get("force")))
+                done = online.publish(self.db, prog, force=bool(kw.get("force")))
+                results.append("catalogus gepubliceerd" if done == "pushed" else "de online catalogus was al bij")
             if kind == "tidy":
-                prog["step"] = "boodschappenlijst opschonen (AI)"
-                shopping.tidy(self.db, kw["start"])
+                prog.begin(STEP_TIDY)
+                results.append("lijst gegroepeerd" if shopping.tidy(self.db, kw["start"]) else "niets te groeperen")
             if kind == "match":
-                prog["step"] = "producten zoeken bij Colruyt"
-                matching.match_menu(self.db, kw["start"], prog, self.stop, force=bool(kw.get("force")))
+                m = matching.match_menu(self.db, kw["start"], prog, self.stop, force=bool(kw.get("force")))
+                results.append(f"{m['chosen'] + m['remembered']} producten gekozen, {m['none']} niet gevonden"
+                               + (f", {m['kept']} ongewijzigd" if m["kept"] else ""))
             if kind == "fill":
-                prog["step"] = "winkelmand vullen"
-                matching.fill_cart(self.db, kw["start"], prog, self.stop)
+                f = matching.fill_cart(self.db, kw["start"], prog, self.stop)
+                results.append(f"{f['ok']} producten in de winkelmand" + (f", {f['failed']} geweigerd" if f["failed"] else ""))
             if kind in ("generate", "weekly") and not self.stop.is_set():
-                prog["step"] = "menu samenstellen"
-                selector.generate(self.db, start=kw.get("start"), use_ai=kw.get("use_ai"))
+                start = selector.generate(self.db, start=kw.get("start"), use_ai=kw.get("use_ai"), progress=prog)
+                menu = self.db.one("SELECT method, notes FROM menus WHERE start=?", (start.isoformat(),))
+                problems = [p for p in json.loads(menu["notes"] or "[]") if not p.startswith("Tip:")]
+                results.append(f"menu vanaf {start.day}/{start.month} gemaakt ({menu['method']})"
+                               + (f"; let op: {'; '.join(problems)}" if problems else ""))
         except colruyt.RateLimited as e:
             # not a failure of the app: the shop asks for a pause, and what was done so far is kept
             self.job["notice"] = str(e)
@@ -105,20 +131,24 @@ class App:
             self.job["error"] = f"{type(e).__name__}: {e}"
             self.db.log(f"Taak '{kind}' mislukt: {self.job['error']}", "error")
         finally:
-            self.job.update(running=False, finished=now_iso())
-            prog["step"] = "gestopt" if self.stop.is_set() else "klaar"
+            failed = self.job["error"] and not results
+            prog.finish(FAILED if failed else STOPPED if self.stop.is_set() or self.job["notice"] else "klaar")
+            self.job.update(running=False, finished=now_iso(), result="; ".join(r for r in results if r) or None)
             ha.publish(self.db, self.job)
 
     def _update(self, prog):
-        prog["step"] = "index ophalen"
+        begin(prog, STEP_INDEX)
         idx = self.crawler.refresh_index()
         self.db.log(f"Index: {idx['found']} recepten gevonden, {idx['new']} nieuw ({idx['source']})")
-        prog["step"] = "recepten ophalen"
+        note(prog, f"{idx['found']} recepten, {idx['new']} nieuw")
+        begin(prog, STEP_FETCH)
         res = self.crawler.crawl(prog, self.stop)
         self.db.log(f"Recepten opgehaald: {res['ok']} gelukt, {res['failed']} mislukt van {res['total']}")
+        note(prog, f"{res['ok']} opgehaald" + (f", {res['failed']} mislukt" if res["failed"] else "") if res["total"] else "niets nieuws")
         if self.db.get_settings()["ai_tagging"] and ai.available() and not self.stop.is_set():
-            prog["step"] = "onduidelijke recepten labelen (AI)"
-            n = ai.tag_unsure(self.db, self.stop)
+            begin(prog, STEP_TAG)
+            n = ai.tag_unsure(self.db, self.stop, progress=prog)
+            note(prog, f"{n} gelabeld" if n else "niets te labelen")
             if n:
                 self.db.log(f"AI heeft {n} onduidelijke recepten gelabeld")
         self.kv_set("last_update", now_iso())
@@ -128,6 +158,20 @@ class App:
                 online.publish(self.db, prog)
             except online.PublishError as e:
                 self.db.log(f"Catalogus online publiceren mislukt: {e}", "warning")
+                note(prog, "mislukt")
+        return f"{idx['new']} nieuwe recepten gevonden, {res['ok']} opgehaald"
+
+    def job_view(self):
+        """The job as plain data for the browser and Home Assistant; the job thread may be changing it meanwhile."""
+        for _ in range(5):
+            try:
+                view = dict(self.job)
+                view["progress"] = json.loads(json.dumps(self.job["progress"]))
+                view["ai_busy"] = ai.busy()
+                return view
+            except RuntimeError:              # a key was added during the copy
+                continue
+        return dict(self.job, progress={"step": self.job["progress"].get("step", ""), "steps": []}, ai_busy=None)
 
     # -- scheduler ---------------------------------------------------------
     def local_now(self, settings):
@@ -235,7 +279,7 @@ class App:
             "version": VERSION, "today": today.isoformat(), "settings": settings, "tags": TAGS,
             "tag_nl": selector.TAG_NL, "day_names": selector.DAY_NAMES, "source": BASE,
             "ai": {"available": ai.available(), "model": ai.model(), "usage_30d": usage},
-            "job": self.job,
+            "job": self.job_view(),
             "catalog": {k: (v or 0) for k, v in c.items()} | {"by_tag": by_tag, "quick_by_tag": quick_by_tag,
                                                              "last_update": self.kv_get("last_update")},
             "menus": self.menus(settings, today),

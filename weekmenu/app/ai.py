@@ -6,8 +6,11 @@ Two uses, both small:
 Token usage of every call is stored so it can be shown on the status page.
 """
 import json
+import math
 import os
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -40,6 +43,13 @@ def available():
 # thinking is switched off; a model that refuses that gets room to think instead.
 THINK_ROOM = 16000
 _keeps_thinking = set()
+_calls = {}                 # thread -> (purpose, start): the calls that are waiting for the model right now
+
+
+def busy():
+    """{"purpose", "seconds"} of the call that has been waiting longest, or None. For the status panel."""
+    waiting = sorted(_calls.values(), key=lambda c: c[1])
+    return {"purpose": waiting[0][0], "seconds": round(time.time() - waiting[0][1])} if waiting else None
 
 
 def _post(payload):
@@ -59,15 +69,19 @@ def call(db, purpose, system, user, max_tokens=1500, think=False):
     payload = {"model": m, "max_tokens": max_tokens, "system": system,
                "messages": [{"role": "user", "content": user}]}
     data = None
-    if not think and m not in _keeps_thinking:
-        try:
-            data = _post(dict(payload, thinking={"type": "disabled"}))
-        except RuntimeError as e:
-            if "HTTP 400" not in str(e) or "thinking" not in str(e).lower():
-                raise
-            _keeps_thinking.add(m)
-    if data is None:
-        data = _post(dict(payload, max_tokens=max_tokens + THINK_ROOM))
+    _calls[threading.get_ident()] = (purpose, time.time())
+    try:
+        if not think and m not in _keeps_thinking:
+            try:
+                data = _post(dict(payload, thinking={"type": "disabled"}))
+            except RuntimeError as e:
+                if "HTTP 400" not in str(e) or "thinking" not in str(e).lower():
+                    raise
+                _keeps_thinking.add(m)
+        if data is None:
+            data = _post(dict(payload, max_tokens=max_tokens + THINK_ROOM))
+    finally:
+        _calls.pop(threading.get_ident(), None)
     db.log_ai(purpose, m, data.get("usage") or {})
     text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
     if data.get("stop_reason") == "max_tokens":
@@ -100,9 +114,13 @@ TAG_SYSTEM = (
 )
 
 
-def tag_unsure(db, stop=None, batch=25, max_batches=40):
+def tag_unsure(db, stop=None, batch=25, max_batches=40, progress=None):
     """Send recipes the rules were unsure about to the model. Returns number tagged."""
     done = 0
+    if progress is not None:
+        waiting = db.one("SELECT COUNT(*) AS n FROM recipes WHERE status='ok' AND tag_source='rules-unsure' "
+                         "AND (is_main=1 OR is_main IS NULL)")["n"]
+        progress.update(total=min(max_batches, math.ceil(waiting / batch)), done=0, last="")
     for _ in range(max_batches):
         if stop is not None and stop.is_set():
             break
@@ -134,6 +152,8 @@ def tag_unsure(db, stop=None, batch=25, max_batches=40):
         for i, r in enumerate(rows):
             if i not in seen:
                 db.x("UPDATE recipes SET tag_source='rules' WHERE url=?", (r["url"],))
+        if progress is not None:
+            progress.update(done=progress["done"] + 1, last=f"{done} recepten gelabeld")
     return done
 
 
