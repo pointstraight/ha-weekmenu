@@ -140,7 +140,8 @@ function matchLine(m, i) {
   if (x.status === "skipped") return `<div class="cg">${select}</div>`;
   const how = { AI: "gekozen door AI", regel: "automatisch gekozen", onthouden: "onthouden van eerder", jij: "jouw keuze" }[x.by] || "";
   const state = x.error ? `<span class="bad">Niet toegevoegd: ${esc(x.error)}</span>` : x.added_at ? `<span class="good">in winkelmand</span>` : `<span class="muted">${how}</span>`;
-  return `<div class="cg"><input type="number" min="1" max="50" value="${x.qty || 1}" ${attrs} data-qty="1" aria-label="Aantal verpakkingen van ${esc(i.name)}"><span class="muted">×</span>${select}${state}</div>`;
+  const together = x.shared ? `<div class="cg muted">Zelfde product als ${esc(x.shared.with.join(", "))}: samen ${x.shared.qty}× in de winkelmand</div>` : "";
+  return `<div class="cg"><input type="number" min="1" max="50" value="${x.qty || 1}" ${attrs} data-qty="1" aria-label="Aantal verpakkingen van ${esc(i.name)}"><span class="muted">×</span>${select}${state}</div>${together}`;
 }
 function shopRow(m, i) {
   const extra = i.also_unmeasured ? " + wat extra" : "";

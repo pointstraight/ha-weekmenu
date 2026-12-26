@@ -1315,6 +1315,43 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(len([x for x in MockCollectAndGo.seen if x[0] == "POST"]), posts + 1)
         self.assertEqual({i["_product"]: i["quantity"] for i in MockCollectAndGo.cart}, in_cart)
 
+    def test_lines_with_the_same_product_are_counted_together(self):
+        line = lambda name, parts, product, qty=1, by="AI": ({"name": name, "parts": parts}, {"product": {"entry_id": "p", "name": product}, "qty": qty, "by": by})  # noqa: E731
+        eggs = "BONI scharrelei Belgisch M 12st"
+        self.assertEqual(self.m.combined_qty([line("Dooier", {"": 2}, eggs), line("Eierdooier", {"": 1}, eggs), line("Eieren", {"": 3}, eggs)]), 1)
+        self.assertEqual(self.m.combined_qty([line("Eieren", {"": 9}, eggs), line("Dooier", {"": 4}, eggs)]), 2)
+        mozzarella = "EVERYDAY mozzarella 125g"
+        self.assertEqual(self.m.combined_qty([line("Gemalen mozzarella", {"g": 200}, mozzarella, 2), line("Mozzarella", {"bol": 2}, mozzarella, 2)]), 4)
+        bacon = "BONI gezouten spek sneden GV 250g"
+        self.assertEqual(self.m.combined_qty([line("Gezouten spek", {"g": 200, "snede": 3}, bacon), line("Spek", {"g": 200}, bacon)]), 2)
+        self.assertEqual(self.m.combined_qty([line("Courgette", {"": 2}, "courgetten"), line("Ronde courgettes", {"": 4}, "courgetten")]), 2)
+        self.assertEqual(self.m.combined_qty([line("Eieren", {"": 3}, eggs), line("Dooier", {"": 2}, eggs, 3, "jij")]), 4)   # the user's own number stands
+
+    def test_shared_product_goes_into_the_cart_once(self):
+        self.run_match()
+        by_name, before = self.lines()
+        room, wortels = by_name["room"], by_name["wortels"]
+        shared = dict(room["match"]["product"])
+        data = self.m._matches(self.db, self.start)[wortels["key"]]
+        data.update(product=shared, qty=2)
+        self.m._store(self.db, self.start, wortels["key"], data)
+        by_name, totals = self.lines()
+        both = [by_name["room"]["match"], by_name["wortels"]["match"]]
+        self.assertEqual([m["shared"]["with"] for m in both], [[by_name["wortels"]["name"]], [by_name["room"]["name"]]])
+        qty = both[0]["shared"]["qty"]
+        self.assertEqual(both[1]["shared"]["qty"], qty)
+        self.assertNotIn("shared", by_name["gemengd gehakt"]["match"])
+        progress = {}
+        self.m.fill_cart(self.db, self.start, progress, threading.Event())
+        self.assertEqual(progress["ok"], before["matched"] - 1)                        # one product less than there are lines
+        mine = [i for i in MockCollectAndGo.cart if i["_product"] == shared["entry_id"]]
+        self.assertEqual([i["quantity"] for i in mine], [str(qty)])
+        by_name, totals = self.lines()
+        self.assertEqual(totals["added"], before["matched"])
+        self.assertTrue(by_name["room"]["match"]["added_at"] and by_name["wortels"]["match"]["added_at"])
+        self.assertNotIn("shared", by_name["room"]["match"])                           # nothing left to combine
+        self.assertNotIn("shared", self.m._matches(self.db, self.start)[wortels["key"]])   # the note is never stored
+
     def test_ai_choice_is_validated(self):
         import ai
         srv = ThreadingHTTPServer(("127.0.0.1", 0), MockAI)

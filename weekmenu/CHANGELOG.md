@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.2
+- Boodschappenlijnen die hetzelfde Colruyt-product kregen (dooiers, eierdooier en eieren worden alle drie "eieren 12 st") gaan nu samen als één product in de winkelmand, met het aantal verpakkingen voor de opgetelde hoeveelheid. Vroeger kreeg elke lijn haar eigen verpakking.
+- Bij zulke lijnen staat erbij met welke andere lijnen ze samengaan; de geschatte prijs telt het product één keer.
+
 ## 0.6.1
 - Een mix die niet gevuld kan worden (bijvoorbeeld geen vis en geen vegetarisch, met te weinig gerechten "gemengd") gaf elke week toch een vis- of vegetarisch gerecht. De app neemt nu een extra gerecht van een soort dat je wel eet, en legt in een tip uit welk soort tekortschiet.
 - Bij zo'n mix werden de keuzes van AI stilzwijgend weggegooid en kwam het menu van de regels alleen. De AI-keuzes blijven nu staan.

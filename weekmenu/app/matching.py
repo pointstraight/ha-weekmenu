@@ -47,6 +47,33 @@ def packs_needed(parts, product_name):
     return 1
 
 
+def combined_qty(lines):
+    """Packs of one product for several shopping lines that were given that same product.
+
+    lines: [(item, match)]. Yolks, a yolk and eggs all become "eggs 12 st": the amounts are added up and counted
+    against the pack once, instead of one pack per line. A line whose amount cannot be compared with the pack
+    (2 "bollen" against 125 g), or whose number the user set, keeps its own number of packs."""
+    pack = pack_size(lines[0][1]["product"]["name"])
+    packs, measured = 0, 0.0
+    for item, match in lines:
+        amount = (item.get("parts") or {}).get(pack[0], 0) if pack else 0
+        if amount > 0 and match.get("by") != "jij":
+            measured += amount
+        else:
+            packs += match.get("qty", 1)
+    if measured:
+        packs += math.ceil(measured / pack[1] - 1e-9)
+    return max(1, min(50, packs))
+
+
+def _same_product(pairs):
+    """{entry_id: [(item, match), ...]} for matched lines, in list order."""
+    groups = {}
+    for item, match in pairs:
+        groups.setdefault(match["product"]["entry_id"], []).append((item, match))
+    return groups
+
+
 def _key_words(name):
     return [w for w in re.split(r"[^a-zà-ÿ]+", shopping.merge_key(name)) if len(w) > 2]
 
@@ -112,8 +139,21 @@ def view(db, start, items):
             matched += 1
             if m.get("added_at"):
                 added += 1
-            if m["product"].get("price") is not None:
-                total += m["product"]["price"] * m.get("qty", 1)
+    live = [(i, i["match"]) for i in items if not i["checked"] and (i["match"] or {}).get("status") == "matched"]
+    # lines still to be added that share a product go into the cart as one line
+    for lines in _same_product([p for p in live if not p[1].get("added_at")]).values():
+        if len(lines) > 1:
+            qty = combined_qty(lines)
+            for item, m in lines:
+                m["shared"] = {"qty": qty, "with": [other["name"] for other, _ in lines if other is not item]}
+    counted = set()
+    for item, m in live:
+        price, shared = m["product"].get("price"), m.get("shared")
+        if price is None or (shared and m["product"]["entry_id"] in counted):
+            continue
+        total += price * (shared["qty"] if shared else m.get("qty", 1))
+        if shared:
+            counted.add(m["product"]["entry_id"])
     return {"open": open_items, "matched": matched, "added": added, "estimate": round(total, 2), "searched": bool(stored)}
 
 
@@ -375,28 +415,35 @@ def fill_cart(db, start, progress, stop):
     stored = _matches(db, start)
     todo = [(i, stored[i["key"]]) for i in items
             if stored.get(i["key"], {}).get("status") == "matched" and not stored[i["key"]].get("added_at")]
-    progress.update(total=len(todo), done=0, ok=0, failed=0, last="")
-    for item, data in todo:
+    groups = _same_product(todo)
+    progress.update(total=len(groups), done=0, ok=0, failed=0, last="")
+    for entry_id, lines in groups.items():
         if stop.is_set():
             break
-        progress["last"] = item["name"]
+        progress["last"] = " + ".join(item["name"] for item, _ in lines)
+        qty = combined_qty(lines) if len(lines) > 1 else lines[0][1].get("qty", 1)
+        error, refused, blocked = None, False, None
         try:
-            client.add(data["product"]["entry_id"], data.get("qty", 1))
-            data["added_at"] = now_iso()
-            data.pop("error", None)
+            client.add(entry_id, qty)
             progress["ok"] += 1
         except colruyt.SessionExpired:
             raise
         except colruyt.RateLimited as e:
-            data["error"] = str(e)
-            _store(db, start, item["key"], data)
-            raise                                            # stop hammering; what was added stays marked
+            error, blocked = str(e), e
         except colruyt.ColruytError as e:
-            data["error"] = str(e)
+            error, refused = str(e), getattr(e, "status", None) == 400
             progress["failed"] += 1
-            if getattr(e, "status", None) == 400:            # this product cannot be ordered: do not propose it again
-                db.x("DELETE FROM product_map WHERE key=?", (item["key"],))
-        _store(db, start, item["key"], data)
+        for item, data in lines:
+            if error:
+                data["error"] = error
+                if refused:                                  # this product cannot be ordered: do not propose it again
+                    db.x("DELETE FROM product_map WHERE key=?", (item["key"],))
+            else:
+                data["added_at"] = now_iso()
+                data.pop("error", None)
+            _store(db, start, item["key"], data)
+        if blocked:
+            raise blocked                                    # stop hammering; what was added stays marked
         progress["done"] += 1
     db.log(f"Winkelmand gevuld: {progress['ok']} producten toegevoegd, {progress['failed']} geweigerd")
     return dict(progress)
