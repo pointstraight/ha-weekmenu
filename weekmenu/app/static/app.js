@@ -361,8 +361,7 @@ function renderStatus() {
 
 function onlineCard(busy) {
   const o = S.online || {};
-  if (!o.configured) return `<div class="card"><h2>Online site voor andere gezinnen</h2>
-    <p class="muted">Niet ingesteld. Met een adres en een Cloudflare Access service token in de configuratie van de app (velden <code>online_url</code>, <code>online_client_id</code>, <code>online_client_secret</code>) publiceert de app de receptencatalogus naar je online Weekmenu-site. Menu's, instellingen en boodschappen van dit gezin worden nooit meegestuurd.</p></div>`;
+  if (!o.configured) return "";          // the online site is optional: nothing to show until it is set up
   return `<div class="card"><h2>Online site voor andere gezinnen</h2>
     <table><tbody>
       <tr><th>Adres</th><td><a href="${esc(o.url)}" target="_blank" rel="noopener">${esc(o.url)}</a></td></tr>

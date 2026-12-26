@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+- Een mix die niet gevuld kan worden (bijvoorbeeld geen vis en geen vegetarisch, met te weinig gerechten "gemengd") gaf elke week toch een vis- of vegetarisch gerecht. De app neemt nu een extra gerecht van een soort dat je wel eet, en legt in een tip uit welk soort tekortschiet.
+- Bij zo'n mix werden de keuzes van AI stilzwijgend weggegooid en kwam het menu van de regels alleen. De AI-keuzes blijven nu staan.
+- De kaart "Online site voor andere gezinnen" op het tabblad Status verschijnt alleen nog als die site is ingesteld.
+
 ## 0.6.0
 - Nieuw: de app kan de receptencatalogus publiceren naar een online Weekmenu-site op je eigen Cloudflare-account, waar andere gezinnen hun eigen weekmenu en boodschappenlijst maken. Instellen met `online_url`, `online_client_id` en `online_client_secret` in de configuratie; publiceren gebeurt vanzelf na het ophalen van recepten en alleen als er iets veranderd is.
 - Tabblad Status toont wanneer de catalogus laatst gepubliceerd is, met een knop "Nu publiceren".

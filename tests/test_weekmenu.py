@@ -192,6 +192,30 @@ class SelectorTests(unittest.TestCase):
         fill_catalog(self.db)
         self.today = date(2026, 11, 30)  # a Monday
 
+    def test_mix_that_cannot_be_met_gives_more_of_an_allowed_type(self):
+        """No fish, no vegetarian, and too few 'other' dishes: the seventh day is meat or poultry, never fish."""
+        mix = {"fish": {"min": 0, "max": 0}, "vegetarian": {"min": 0, "max": 0}, "poultry": {"min": 1, "max": 3},
+               "meat": {"min": 1, "max": 3}, "other": {"min": 0, "max": 2}}
+        self.db.save_settings({"mix": mix, "ai_selection": False})
+        self.db.x("UPDATE recipes SET blocked=1 WHERE tag='other'")
+        today = date(2026, 11, 30)
+        for seed in range(6):
+            start = selector.generate(self.db, start=today + timedelta(days=1 + 7 * seed), seed=seed, today=today)
+            view = selector.menu_view(self.db, start)
+            self.assertEqual(len(view["days"]), 7)
+            self.assertEqual((view["counts"]["fish"], view["counts"]["vegetarian"]), (0, 0), view["problems"])
+            self.assertEqual(view["counts"]["meat"] + view["counts"]["poultry"], 7)
+            over = [p for p in view["problems"] if p.startswith("te veel")]
+            self.assertEqual(len(over), 1, view["problems"])
+            self.assertRegex(over[0], r"te veel (vlees|gevogelte) \(4/3\)")
+            tip = [p for p in view["problems"] if p.startswith("Tip:")]
+            self.assertEqual(len(tip), 1)
+            self.assertIn("gemengd (0)", tip[0])
+        # a mix that can be met gets no tip
+        self.db.save_settings({"mix": dict(mix, meat={"min": 1, "max": 4})})
+        start = selector.generate(self.db, start=today + timedelta(days=60), seed=1, today=today)
+        self.assertEqual(selector.menu_view(self.db, start)["problems"], [])
+
     def assert_rules(self, start, settings):
         view = selector.menu_view(self.db, start, settings)
         self.assertEqual(view["problems"], [], view)
@@ -415,6 +439,21 @@ class AITests(unittest.TestCase):
         self.assertTrue(any(d["reason"] for d in view["days"]))
         usage = self.db.one("SELECT COUNT(*) AS n, SUM(input_tokens) AS i FROM ai_usage")
         self.assertEqual((usage["n"], usage["i"]), (1, 1234))
+
+    NO_FISH_NO_VEG = {"fish": {"min": 0, "max": 0}, "vegetarian": {"min": 0, "max": 0}, "poultry": {"min": 1, "max": 3},
+                      "meat": {"min": 1, "max": 3}, "other": {"min": 0, "max": 2}}
+
+    def test_ai_choices_survive_a_mix_that_cannot_be_met(self):
+        # no fish, no vegetarian, and no "other" dishes in the catalogue: 3 + 3 never makes 7
+        self.db.save_settings({"mix": self.NO_FISH_NO_VEG})
+        self.db.x("UPDATE recipes SET blocked=1 WHERE tag='other'")
+        start = selector.generate(self.db, start=self.today + timedelta(days=1), seed=4, today=self.today)
+        view = selector.menu_view(self.db, start)
+        self.assertEqual(len(view["days"]), 7)
+        self.assertEqual(view["method"], "AI + regels", view["problems"])      # the AI's picks are not thrown away
+        self.assertTrue(any(d["reason"] for d in view["days"]))
+        self.assertEqual((view["counts"]["fish"], view["counts"]["vegetarian"]), (0, 0))
+        self.assertIn("still answer for every date", MockAI.requests[0]["messages"][0]["content"])
 
     def test_ai_switched_off_makes_no_calls(self):
         self.db.save_settings({"ai_selection": False})

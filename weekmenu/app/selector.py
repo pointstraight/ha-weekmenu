@@ -140,6 +140,7 @@ def pick(pool, days, settings, rng, fixed=None, attempts=250):
     fixed = dict(fixed or {})
     by_tag = {t: [r for r in pool if r["etag"] == t] for t in TAGS}
     mix = settings["mix"]
+    allowed = [t for t in TAGS if mix[t]["max"] > 0]
     best, best_score = None, None
     for _ in range(attempts):
         plan = dict(fixed)
@@ -172,7 +173,9 @@ def pick(pool, days, settings, rng, fixed=None, attempts=250):
             cands = [r for t in varied for r in by_tag[t] if r["url"] not in used and fits(r, d, settings)]
             if not cands:
                 cands = [r for t in open_tags for r in by_tag[t] if r["url"] not in used and fits(r, d, settings)]
-            if not cands:  # relax the mix before leaving a day empty
+            if not cands:  # the mix cannot be met: rather one more of a type the household eats ...
+                cands = [r for t in allowed for r in by_tag[t] if r["url"] not in used and fits(r, d, settings)]
+            if not cands:  # ... than a type it set to zero, and that rather than an empty day
                 cands = [r for r in pool if r["url"] not in used and fits(r, d, settings)]
             if not cands:
                 continue
@@ -184,12 +187,32 @@ def pick(pool, days, settings, rng, fixed=None, attempts=250):
         ordered = sorted(plan)
         same_neighbours = sum(1 for a, b in zip(ordered, ordered[1:])
                               if (b - a).days == 1 and plan[a]["etag"] == plan[b]["etag"])
-        score = (len(problems), same_neighbours)
+        unwanted = sum(1 for r in plan.values() if mix[r["etag"]]["max"] == 0)
+        score = (len(problems), unwanted, same_neighbours)
         if best is None or score < best_score:
             best, best_score = (plan, problems), score
-            if score == (0, 0):
+            if score == (0, 0, 0):
                 break
     return best if best else ({}, ["geen recepten beschikbaar"])
+
+
+def mix_advice(plan, pool, days, settings, problems):
+    """One line of advice when the mix itself cannot be met: which type runs short, and what to change."""
+    if not any(p.startswith(("te veel", "minimum")) for p in problems):
+        return []
+    mix, counts = settings["mix"], Counter(r["etag"] for r in plan.values())
+    used = {r["url"] for r in plan.values()}
+    short = []
+    for tag in TAGS:
+        if mix[tag]["max"] == 0 or counts[tag] >= mix[tag]["max"]:
+            continue
+        spare = sum(1 for r in pool if r["etag"] == tag and r["url"] not in used and any(fits(r, d, settings) for d in days))
+        if spare == 0:
+            short.append(f"{TAG_NL[tag]} ({counts[tag]})")
+    if not short:
+        return []
+    return ["Tip: deze mix raakt niet gevuld, want er passen te weinig gerechten binnen je tijd en filters van het soort "
+            + ", ".join(short) + ". Pas de mix aan bij Instellingen, bijvoorbeeld met een hoger maximum voor een ander soort."]
 
 
 def _ai_plan(db, pool, days, settings, rng, per_group=12):
@@ -213,7 +236,8 @@ def _ai_plan(db, pool, days, settings, rng, per_group=12):
     mix_txt = ", ".join(f'{t}: {settings["mix"][t]["min"]}-{settings["mix"][t]["max"]}' for t in TAGS)
     prompt = (f"Choose exactly one recipe for each of these {len(days)} dates. Month: {days[0].strftime('%B')} (Belgium).\n"
               f"Hard rules: a recipe may only be used on a date of its own group; no recipe twice; "
-              f"number of dishes per type over the whole week must be within: {mix_txt}.\n"
+              f"number of dishes per type over the whole week must be within: {mix_txt}. If the list has too few "
+              f"recipes of a type to meet these numbers, stay as close as you can and still answer for every date.\n"
               "Format of each line: id | name | type | time.\n" + "\n".join(lines))
     result = ai.choose(db, prompt)
     out = {}
@@ -273,8 +297,10 @@ def generate(db, start=None, use_ai=None, seed=None, today=None):
             chosen = _ai_plan(db, pool, days, settings, rng)
             fixed = {d: rec for d, (rec, _) in chosen.items()}
             cand, cand_problems = pick(pool, days, settings, rng, fixed=fixed)
-            # drop AI choices one by one if they make the rules impossible
-            while cand_problems and fixed:
+            # Drop AI choices one by one if they break a rule. A rule that cannot be met anyway (too few recipes
+            # of a type for this mix) is no reason to drop them: the rules alone set the bar.
+            floor = len(pick(pool, days, settings, rng)[1]) if cand_problems else 0
+            while len(cand_problems) > floor and fixed:
                 fixed.pop(rng.choice(sorted(fixed)))
                 cand, cand_problems = pick(pool, days, settings, rng, fixed=fixed)
             plan, problems = cand, cand_problems
@@ -284,6 +310,7 @@ def generate(db, start=None, use_ai=None, seed=None, today=None):
             db.log(f"AI-keuze mislukt, regels gebruikt: {e}", "warning")
     if plan is None:
         plan, problems = pick(pool, days, settings, rng)
+    problems = problems + mix_advice(plan, pool, days, settings, problems)
     ts = now_iso()
     db.x("INSERT INTO menus(start, created_at, status, method, notes) VALUES(?,?,?,?,?)",
          (start.isoformat(), ts, "proposed", method, json.dumps(problems, ensure_ascii=False)))
